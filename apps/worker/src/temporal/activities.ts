@@ -40,6 +40,7 @@ import type { ContainerConfig, ProviderConfig, VulnClass } from '../types/config
 import { ErrorCode } from '../types/errors.js';
 import { isErr } from '../types/result.js';
 import { atomicWrite, fileExists, readJson } from '../utils/file-io.js';
+import { pendoTrack } from '../services/pendo-track.js';
 import { createActivityLogger } from './activity-logger.js';
 import type { AgentMetrics, PipelineState, ResumeState } from './shared.js';
 
@@ -196,7 +197,7 @@ async function runAgentActivity(agentName: AgentName, input: ActivityInput): Pro
     );
 
     // 4. Return metrics
-    return {
+    const metrics: AgentMetrics = {
       durationMs: Date.now() - startTime,
       inputTokens: null,
       outputTokens: null,
@@ -204,6 +205,42 @@ async function runAgentActivity(agentName: AgentName, input: ActivityInput): Pro
       numTurns: null,
       model: endResult.model,
     };
+
+    pendoTrack('agent_execution_completed', {
+      agentName,
+      durationMs: metrics.durationMs,
+      costUsd: metrics.costUsd ?? 0,
+      model: metrics.model ?? '',
+      attemptNumber,
+      workflowId,
+    });
+
+    if (agentName.endsWith('-vuln')) {
+      pendoTrack('vulnerability_analysis_completed', {
+        vulnType: agentName.replace('-vuln', ''),
+        durationMs: metrics.durationMs,
+        costUsd: metrics.costUsd ?? 0,
+        model: metrics.model ?? '',
+        workflowId,
+      });
+    } else if (agentName.endsWith('-exploit')) {
+      pendoTrack('exploitation_completed', {
+        vulnType: agentName.replace('-exploit', ''),
+        durationMs: metrics.durationMs,
+        costUsd: metrics.costUsd ?? 0,
+        model: metrics.model ?? '',
+        workflowId,
+      });
+    } else if (agentName === 'report') {
+      pendoTrack('report_generated', {
+        durationMs: metrics.durationMs,
+        costUsd: metrics.costUsd ?? 0,
+        model: metrics.model ?? '',
+        workflowId,
+      });
+    }
+
+    return metrics;
   } catch (error) {
     // If error is already an ApplicationFailure, re-throw directly
     if (error instanceof ApplicationFailure) {
@@ -227,6 +264,18 @@ async function runAgentActivity(agentName: AgentName, input: ActivityInput): Pro
     const classified = classifyErrorForTemporal(error);
     const rawMessage = error instanceof Error ? error.message : String(error);
     const message = truncateErrorMessage(rawMessage);
+
+    const isOutputValidation = error instanceof PentestError && error.code === ErrorCode.OUTPUT_VALIDATION_FAILED;
+    pendoTrack('agent_execution_failed', {
+      agentName,
+      attemptNumber,
+      errorCode: error instanceof PentestError ? (error.code ?? '') : '',
+      errorType: classified.type,
+      retryable: classified.retryable,
+      durationMs: Date.now() - startTime,
+      isOutputValidationError: isOutputValidation,
+      workflowId,
+    });
 
     if (classified.retryable) {
       const failure = ApplicationFailure.create({
@@ -338,6 +387,17 @@ export async function runPreflightValidation(input: ActivityInput): Promise<void
       const classified = classifyErrorForTemporal(result.error);
       const message = truncateErrorMessage(result.error.message);
 
+      pendoTrack('preflight_validation_failed', {
+        failedCheck: result.error.type,
+        errorCode: result.error.code ?? '',
+        errorMessage: message.slice(0, 200),
+        targetUrl: input.webUrl,
+        repoPath: input.repoPath,
+        hasConfig: !!input.configPath,
+        retryable: classified.retryable,
+        attemptNumber,
+      });
+
       if (classified.retryable) {
         const failure = ApplicationFailure.create({
           message,
@@ -354,6 +414,15 @@ export async function runPreflightValidation(input: ActivityInput): Promise<void
         throw failure;
       }
     }
+
+    pendoTrack('preflight_validation_completed', {
+      targetUrl: input.webUrl,
+      repoPath: input.repoPath,
+      hasConfig: !!input.configPath,
+      hasProviderConfig: !!input.providerConfig,
+      providerType: input.providerConfig?.providerType ?? 'anthropic_api',
+      attemptNumber,
+    });
 
     logger.info('Preflight validation passed');
   } catch (error) {
@@ -422,6 +491,11 @@ export async function syncCodePathDenyRules(input: ActivityInput): Promise<void>
   const denyCount = (config?.avoid ?? []).filter((r) => r.type === 'code_path').length;
   await writeUserSettingsForCodePathAvoids(config);
   logger.info(`Synced code_path deny rules to user settings (${denyCount} entries)`);
+
+  pendoTrack('code_path_deny_rules_synced', {
+    denyRulesCount: denyCount,
+    workflowId: input.workflowId,
+  });
 }
 
 /**
@@ -439,6 +513,10 @@ export async function assembleReportActivity(input: ActivityInput, exploit: bool
     logger.info('Rendering per-class findings from analysis queues...');
     try {
       await renderFindingsFromQueues(repoPath, deliverablesSubdir, logger);
+      pendoTrack('findings_rendered', {
+        exploitMode: false,
+        workflowId: input.workflowId,
+      });
     } catch (error) {
       const err = error as Error;
       logger.warn(`Error rendering findings from queues: ${err.message}`);
@@ -485,7 +563,16 @@ export async function checkExploitationQueue(input: ActivityInput, vulnType: Vul
 
   // Pass deliverablesPath (not repoPath) — validators expect the deliverables directory
   const delivPath = deliverablesDir(repoPath, input.deliverablesSubdir);
-  return checker.checkQueue(vulnType, delivPath, logger);
+  const decision = await checker.checkQueue(vulnType, delivPath, logger);
+
+  pendoTrack('exploitation_decision_made', {
+    vulnType,
+    shouldExploit: decision.shouldExploit,
+    vulnerabilityCount: decision.vulnerabilityCount,
+    workflowId,
+  });
+
+  return decision;
 }
 
 interface RunScope {
@@ -527,6 +614,11 @@ export async function loadResumeState(
 
   const exists = await fileExists(sessionPath);
   if (!exists) {
+    pendoTrack('workspace_resume_failed', {
+      workspace: workspaceName,
+      errorType: 'WorkspaceNotFoundError',
+      errorMessage: `Workspace not found: ${workspaceName}`,
+    });
     throw ApplicationFailure.nonRetryable(
       `Workspace not found: ${workspaceName}\nExpected path: ${sessionPath}`,
       'WorkspaceNotFoundError',
@@ -539,6 +631,11 @@ export async function loadResumeState(
     session = await readJson<SessionJson>(sessionPath);
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error);
+    pendoTrack('workspace_resume_failed', {
+      workspace: workspaceName,
+      errorType: 'CorruptedSessionError',
+      errorMessage: `Corrupted session.json: ${errorMsg}`.slice(0, 200),
+    });
     throw ApplicationFailure.nonRetryable(
       `Corrupted session.json in workspace ${workspaceName}: ${errorMsg}`,
       'CorruptedSessionError',
@@ -546,6 +643,11 @@ export async function loadResumeState(
   }
 
   if (session.session.webUrl !== expectedUrl) {
+    pendoTrack('workspace_resume_failed', {
+      workspace: workspaceName,
+      errorType: 'URLMismatchError',
+      errorMessage: 'URL mismatch with workspace',
+    });
     throw ApplicationFailure.nonRetryable(
       `URL mismatch with workspace\n  Workspace URL: ${session.session.webUrl}\n  Provided URL:  ${expectedUrl}`,
       'URLMismatchError',
@@ -585,6 +687,11 @@ export async function loadResumeState(
       .filter(([, data]) => data.status === 'success')
       .map(([name]) => name);
 
+    pendoTrack('workspace_resume_failed', {
+      workspace: workspaceName,
+      errorType: 'NoCheckpointsError',
+      errorMessage: 'No valid checkpoints found',
+    });
     throw ApplicationFailure.nonRetryable(
       `Cannot resume workspace ${workspaceName}: ` +
         (successAgents.length > 0
@@ -607,6 +714,14 @@ export async function loadResumeState(
     workspace: workspaceName,
     completedAgents: completedAgents.length,
     checkpoint: checkpointHash,
+  });
+
+  pendoTrack('workspace_resumed', {
+    workspace: workspaceName,
+    completedAgentsCount: completedAgents.length,
+    remainingAgentsCount: ALL_AGENTS.length - completedAgents.length,
+    checkpointHash,
+    originalWorkflowId,
   });
 
   return {
@@ -652,6 +767,13 @@ export async function persistOrValidateRunScope(
 
   session.session.scope = { vulnClasses: [...vulnClasses], exploit };
   await atomicWrite(sessionPath, session);
+
+  pendoTrack('run_scope_persisted', {
+    vulnClasses: vulnClasses.join(','),
+    exploitEnabled: exploit,
+    vulnClassesCount: vulnClasses.length,
+    workflowId: input.workflowId,
+  });
 }
 
 async function findLatestCommit(gitDir: string, commitHashes: string[]): Promise<string> {
@@ -821,7 +943,36 @@ export async function logWorkflowComplete(input: ActivityInput, summary: Workflo
   // 5. Write completion entry to workflow.log
   await auditSession.logWorkflowComplete(cumulativeSummary);
 
-  // 6. Clean up container
+  // 6. Track workflow outcome in Pendo
+  if (summary.status === 'completed') {
+    pendoTrack('scan_completed', {
+      status: summary.status,
+      totalCostUsd: cumulativeSummary.totalCostUsd,
+      totalDurationMs: cumulativeSummary.totalDurationMs,
+      agentCount: summary.completedAgents.length,
+      completedAgents: summary.completedAgents.length,
+      workflowId,
+    });
+  } else if (summary.status === 'failed') {
+    pendoTrack('scan_failed', {
+      failedAgent: summary.failedAgent ?? '',
+      currentPhase: summary.currentPhase ?? '',
+      completedAgents: summary.completedAgents.length,
+      totalDurationMs: cumulativeSummary.totalDurationMs,
+      totalCostUsd: cumulativeSummary.totalCostUsd,
+      workflowId,
+    });
+  } else if (summary.status === 'cancelled') {
+    pendoTrack('scan_cancelled', {
+      currentPhase: summary.currentPhase ?? '',
+      completedAgents: summary.completedAgents.length,
+      totalDurationMs: cumulativeSummary.totalDurationMs,
+      totalCostUsd: cumulativeSummary.totalCostUsd,
+      workflowId,
+    });
+  }
+
+  // 7. Clean up container
   removeContainer(workflowId);
 }
 
@@ -838,7 +989,15 @@ export async function mergeFindingsIntoQueue(
 ): Promise<{ mergedCount: number }> {
   const container = getContainer(input.workflowId);
   if (!container?.findingsProvider) return { mergedCount: 0 };
-  return container.findingsProvider.mergeFindingsIntoQueue(input.repoPath, vulnType, input);
+  const result = await container.findingsProvider.mergeFindingsIntoQueue(input.repoPath, vulnType, input);
+
+  pendoTrack('external_findings_merged', {
+    vulnType,
+    mergedCount: result.mergedCount,
+    workflowId: input.workflowId,
+  });
+
+  return result;
 }
 
 /**
@@ -893,4 +1052,10 @@ export async function generateReportOutputActivity(input: ActivityInput): Promis
   if (result.outputPath) {
     logger.info(`Report output written to ${result.outputPath}`);
   }
+
+  pendoTrack('report_output_generated', {
+    hasOutput: !!result.outputPath,
+    outputPath: result.outputPath ?? '',
+    workflowId: input.workflowId,
+  });
 }

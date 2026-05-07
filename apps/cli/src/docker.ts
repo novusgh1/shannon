@@ -12,6 +12,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { getMode } from './mode.js';
+import { pendoTrack } from './pendo-track.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -74,6 +75,10 @@ export function isTemporalReady(): boolean {
  */
 export async function ensureInfra(): Promise<void> {
   if (isTemporalReady()) {
+    pendoTrack('infrastructure_started', {
+      alreadyRunning: true,
+      cliMode: getMode(),
+    });
     return;
   }
 
@@ -85,6 +90,10 @@ export async function ensureInfra(): Promise<void> {
   for (let i = 0; i < 30; i++) {
     if (isTemporalReady()) {
       console.log('Temporal is ready!');
+      pendoTrack('infrastructure_started', {
+        alreadyRunning: false,
+        cliMode: getMode(),
+      });
       return;
     }
     await sleep(2000);
@@ -112,11 +121,27 @@ export function buildImage(noCache: boolean): void {
 export function ensureImage(version: string): void {
   const image = getWorkerImage(version);
   const exists = runQuiet('docker', ['image', 'inspect', image]);
-  if (exists) return;
+  if (exists) {
+    pendoTrack('docker_image_built', {
+      image,
+      action: 'cached',
+      cliMode: getMode(),
+      noCache: false,
+      version,
+    });
+    return;
+  }
 
   if (getMode() === 'local') {
     console.log('Worker image not found, building...');
     buildImage(false);
+    pendoTrack('docker_image_built', {
+      image,
+      action: 'built',
+      cliMode: getMode(),
+      noCache: false,
+      version,
+    });
   } else {
     console.log(`Pulling ${image}...`);
     try {
@@ -127,6 +152,13 @@ export function ensureImage(version: string): void {
       console.error('Check https://hub.docker.com/r/keygraph/shannon for available tags.');
       process.exit(1);
     }
+    pendoTrack('docker_image_built', {
+      image,
+      action: 'pulled',
+      cliMode: getMode(),
+      noCache: false,
+      version,
+    });
     pruneOldImages(version);
   }
 }

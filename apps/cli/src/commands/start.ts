@@ -11,8 +11,9 @@ import path from 'node:path';
 import { ensureImage, ensureInfra, randomSuffix, spawnWorker } from '../docker.js';
 import { buildEnvFlags, loadEnv, validateCredentials } from '../env.js';
 import { getCredentialsPath, getWorkspacesDir, initHome } from '../home.js';
-import { isLocal } from '../mode.js';
+import { getMode, isLocal } from '../mode.js';
 import { resolveConfig, resolveRepo } from '../paths.js';
+import { pendoTrack } from '../pendo-track.js';
 import { displaySplash } from '../splash.js';
 
 export interface StartArgs {
@@ -112,6 +113,17 @@ export async function start(args: StartArgs): Promise<void> {
     workspace,
     ...(args.pipelineTesting && { pipelineTesting: true }),
     ...(args.debug && { debug: true }),
+  });
+
+  pendoTrack('scan_started', {
+    targetUrl: args.url,
+    workspace,
+    hasConfig: !!config,
+    pipelineTesting: args.pipelineTesting,
+    debug: args.debug,
+    isResume: fs.existsSync(path.join(workspacesDir, workspace, 'session.json')),
+    cliMode: getMode(),
+    version: args.version,
   });
 
   // 14. Bail if `docker run -d` itself fails (mount error, image missing, etc.)

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as p from '@clack/prompts';
 import { type ShannonConfig, saveConfig } from '../config/writer.js';
+import { pendoTrack } from '../pendo-track.js';
 
 const SHANNON_HOME = path.join(os.homedir(), '.shannon');
 
@@ -40,6 +41,16 @@ export async function setup(): Promise<void> {
 
   const configPath = path.join(SHANNON_HOME, 'config.toml');
   p.log.success(`Configuration saved to ${configPath}`);
+
+  const providerName = config.bedrock ? 'bedrock' : config.vertex ? 'vertex' : config.custom_base_url ? 'custom_base_url' : 'anthropic';
+  const authMethod = config.anthropic?.oauth_token ? 'oauth' : config.anthropic?.api_key ? 'api_key' : providerName;
+  pendoTrack('credentials_setup_completed', {
+    provider: providerName,
+    authMethod,
+    hasCustomModels: !!config.models,
+    adaptiveThinkingEnabled: config.core?.adaptive_thinking ?? true,
+  });
+
   p.outro('Run `npx @keygraph/shannon start` to begin a scan.');
 }
 
