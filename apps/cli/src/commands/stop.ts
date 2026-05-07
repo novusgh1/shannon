@@ -4,6 +4,7 @@
 
 import * as p from '@clack/prompts';
 import { stopInfra, stopWorkers } from '../docker.js';
+import { pendoTrack } from '../pendo-track.js';
 
 export async function stop(clean: boolean): Promise<void> {
   if (clean) {
@@ -15,6 +16,10 @@ export async function stop(clean: boolean): Promise<void> {
       process.exit(0);
     }
   }
+
+  pendoTrack('infrastructure_stopped', {
+    cleanMode: clean,
+  });
 
   stopWorkers();
   stopInfra(clean);

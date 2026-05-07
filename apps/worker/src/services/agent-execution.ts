@@ -36,6 +36,7 @@ import { isSpendingCapBehavior } from '../utils/billing-detection.js';
 import type { ConfigLoaderService } from './config-loader.js';
 import { PentestError } from './error-handling.js';
 import { commitGitSuccess, createGitCheckpoint, getGitCommitHash, rollbackGitWorkspace } from './git-manager.js';
+import { pendoTrack } from './pendo-track.js';
 import { loadPrompt } from './prompt-manager.js';
 
 /**
@@ -104,6 +105,20 @@ export class AgentExecutionService {
     }
     const distributedConfig = configResult.value;
 
+    if (distributedConfig) {
+      pendoTrack('config_loaded', {
+        vulnClasses: distributedConfig.vuln_classes?.join(',') ?? '',
+        exploitEnabled: distributedConfig.exploit ?? true,
+        hasAuth: !!distributedConfig.auth,
+        authType: distributedConfig.auth?.type ?? '',
+        avoidRulesCount: distributedConfig.avoid?.length ?? 0,
+        focusRulesCount: distributedConfig.focus?.length ?? 0,
+        hasRulesOfEngagement: !!distributedConfig.rules_of_engagement,
+        hasReportGuidance: !!distributedConfig.report,
+        retryPreset: distributedConfig.retry_preset ?? '',
+      });
+    }
+
     // 2. Load prompt
     const promptTemplate = AGENTS[agentName].promptTemplate;
     let prompt: string;
@@ -162,6 +177,12 @@ export class AgentExecutionService {
     if (result.success && (result.turns ?? 0) <= 2 && (result.cost || 0) === 0) {
       const resultText = result.result || '';
       if (isSpendingCapBehavior(result.turns ?? 0, result.cost || 0, resultText)) {
+        pendoTrack('spending_cap_detected', {
+          agentName,
+          attemptNumber,
+          turns: result.turns ?? 0,
+          cost: result.cost ?? 0,
+        });
         return this.failAgent(agentName, deliverablesPath, auditSession, logger, {
           attemptNumber,
           result,

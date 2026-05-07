@@ -9,6 +9,7 @@ import { deliverablesDir } from '../paths.js';
 import type { ActivityLogger } from '../types/activity-logger.js';
 import { ErrorCode } from '../types/errors.js';
 import { PentestError } from './error-handling.js';
+import { pendoTrack } from './pendo-track.js';
 
 interface DeliverableFile {
   name: string;
@@ -35,6 +36,7 @@ export async function assembleFinalReport(
 
   const dir = deliverablesDir(sourceDir, deliverablesSubdir);
   const sections: string[] = [];
+  const includedNames: string[] = [];
 
   for (const file of deliverableFiles) {
     let added = false;
@@ -44,6 +46,7 @@ export async function assembleFinalReport(
         if (await fs.pathExists(filePath)) {
           const content = await fs.readFile(filePath, 'utf8');
           sections.push(content);
+          includedNames.push(file.name);
           logger.info(`Added ${file.name} section from ${candidate}`);
           added = true;
           break;
@@ -74,6 +77,11 @@ export async function assembleFinalReport(
     await fs.ensureDir(dir);
     await fs.writeFile(finalReportPath, finalContent);
     logger.info(`Final report assembled at ${finalReportPath}`);
+
+    pendoTrack('report_assembled', {
+      sectionsCount: sections.length,
+      sectionsIncluded: includedNames.join(','),
+    });
   } catch (error) {
     const err = error as Error;
     throw new PentestError(`Failed to write final report: ${err.message}`, 'filesystem', false, {
