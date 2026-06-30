@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import * as p from '@clack/prompts';
 import { stopInfra, stopWorkers } from '../docker.js';
+import { getMode } from '../mode.js';
+import { pendoTrack } from '../pendo.js';
 
 const SHANNON_HOME = path.join(os.homedir(), '.shannon');
 
@@ -32,6 +34,11 @@ export async function uninstall(): Promise<void> {
   stopInfra(false);
 
   fs.rmSync(SHANNON_HOME, { recursive: true, force: true });
+
+  pendoTrack('uninstall_completed', {
+    cli_mode: getMode(),
+  });
+
   p.log.success('All Shannon data has been removed.');
   p.outro('Shannon has been uninstalled. Run `npx @keygraph/shannon setup` to start fresh.');
 }

@@ -6,6 +6,7 @@
 
 import { fs, path } from 'zx';
 import { deliverablesDir } from '../paths.js';
+import { pendoTrack } from '../pendo.js';
 import type { ActivityLogger } from '../types/activity-logger.js';
 import { ErrorCode } from '../types/errors.js';
 import { PentestError } from './error-handling.js';
@@ -74,6 +75,11 @@ export async function assembleFinalReport(
     await fs.ensureDir(dir);
     await fs.writeFile(finalReportPath, finalContent);
     logger.info(`Final report assembled at ${finalReportPath}`);
+
+    pendoTrack('report_generated', {
+      sections_count: sections.length,
+      report_file_size: finalContent.length,
+    });
   } catch (error) {
     const err = error as Error;
     throw new PentestError(`Failed to write final report: ${err.message}`, 'filesystem', false, {
@@ -129,7 +135,10 @@ export async function injectModelIntoReport(
   logger.info(`Injecting model info into report: ${modelStr}`);
 
   // 3. Read the final report
-  const reportPath = path.join(deliverablesDir(repoPath, deliverablesSubdir), 'comprehensive_security_assessment_report.md');
+  const reportPath = path.join(
+    deliverablesDir(repoPath, deliverablesSubdir),
+    'comprehensive_security_assessment_report.md',
+  );
 
   if (!(await fs.pathExists(reportPath))) {
     logger.warn('Final report not found, skipping model injection');

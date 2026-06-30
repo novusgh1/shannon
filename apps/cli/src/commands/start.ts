@@ -13,6 +13,7 @@ import { buildEnvFlags, loadEnv, validateCredentials } from '../env.js';
 import { getCredentialsPath, getWorkspacesDir, initHome } from '../home.js';
 import { isLocal } from '../mode.js';
 import { resolveConfig, resolveRepo } from '../paths.js';
+import { pendoTrack } from '../pendo.js';
 import { displaySplash } from '../splash.js';
 
 export interface StartArgs {
@@ -139,6 +140,17 @@ export async function start(args: StartArgs): Promise<void> {
       // Corrupted file — worker will handle validation
     }
   }
+
+  pendoTrack('scan_started', {
+    target_url_hostname: new URL(args.url).hostname,
+    is_resume: isResume,
+    has_config: !!args.config,
+    has_output_dir: !!args.output,
+    pipeline_testing_mode: args.pipelineTesting,
+    debug_mode: args.debug,
+    credential_mode: creds.mode,
+    cli_mode: isLocal() ? 'local' : 'npx',
+  });
 
   // Poll for workflow to register in session.json
   process.stdout.write('Waiting for workflow to start...');

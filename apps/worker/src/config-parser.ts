@@ -9,6 +9,7 @@ import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import type { FormatsPlugin } from 'ajv-formats';
 import yaml from 'js-yaml';
 import { fs } from 'zx';
+import { pendoTrack } from './pendo.js';
 import { PentestError } from './services/error-handling.js';
 import {
   ALL_VULN_CLASSES,
@@ -247,7 +248,21 @@ export const parseConfig = async (configPath: string): Promise<Config> => {
     // 6. Validate schema, security rules, and return
     validateConfig(config as Config);
 
-    return config as Config;
+    const c = config as Config;
+    pendoTrack('config_loaded', {
+      vuln_classes_count: c.vuln_classes?.length ?? 0,
+      exploit_enabled: c.exploit !== 'false',
+      has_authentication: !!c.authentication,
+      avoid_rules_count: c.rules?.avoid?.length ?? 0,
+      focus_rules_count: c.rules?.focus?.length ?? 0,
+      code_path_rules_count: [...(c.rules?.avoid ?? []), ...(c.rules?.focus ?? [])].filter(
+        (r) => r.type === 'code_path',
+      ).length,
+      has_description: !!c.description,
+      has_report_config: !!c.report,
+    });
+
+    return c;
   } catch (error) {
     // PentestError instances are already well-formatted, re-throw as-is
     if (error instanceof PentestError) {

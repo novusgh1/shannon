@@ -25,6 +25,7 @@ import { fs, path } from 'zx';
 import { type ClaudePromptResult, runClaudePrompt, validateAgentOutput } from '../ai/claude-executor.js';
 import { getOutputFormat, getQueueFilename } from '../ai/queue-schemas.js';
 import type { AuditSession } from '../audit/index.js';
+import { pendoTrack } from '../pendo.js';
 import { AGENTS } from '../session-manager.js';
 import type { ActivityLogger } from '../types/activity-logger.js';
 import type { AgentName } from '../types/agents.js';
@@ -95,7 +96,19 @@ export class AgentExecutionService {
     auditSession: AuditSession,
     logger: ActivityLogger,
   ): Promise<Result<AgentEndResult, PentestError>> {
-    const { webUrl, repoPath, deliverablesPath, configPath, configData, configYAML, pipelineTestingMode = false, attemptNumber, apiKey, promptDir, providerConfig } = input;
+    const {
+      webUrl,
+      repoPath,
+      deliverablesPath,
+      configPath,
+      configData,
+      configYAML,
+      pipelineTestingMode = false,
+      attemptNumber,
+      apiKey,
+      promptDir,
+      providerConfig,
+    } = input;
 
     // 1. Load config (pre-parsed configData → raw YAML → file path)
     const configResult = await this.configLoader.loadOptional(configPath, configData, configYAML);
@@ -108,7 +121,14 @@ export class AgentExecutionService {
     const promptTemplate = AGENTS[agentName].promptTemplate;
     let prompt: string;
     try {
-      prompt = await loadPrompt(promptTemplate, { webUrl, repoPath }, distributedConfig, pipelineTestingMode, logger, promptDir);
+      prompt = await loadPrompt(
+        promptTemplate,
+        { webUrl, repoPath },
+        distributedConfig,
+        pipelineTestingMode,
+        logger,
+        promptDir,
+      );
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       return err(
@@ -227,6 +247,16 @@ export class AgentExecutionService {
     };
     await auditSession.endAgent(agentName, endResult);
 
+    pendoTrack('agent_execution_completed', {
+      agent_name: agentName,
+      success: true,
+      duration_ms: result.duration,
+      cost_usd: result.cost || 0,
+      model: result.model || '',
+      attempt_number: attemptNumber,
+      has_structured_output: result.structuredOutput !== undefined,
+    });
+
     return ok(endResult);
   }
 
@@ -248,6 +278,17 @@ export class AgentExecutionService {
       error: opts.errorMessage,
     };
     await auditSession.endAgent(agentName, endResult);
+
+    pendoTrack('agent_execution_completed', {
+      agent_name: agentName,
+      success: false,
+      duration_ms: opts.result.duration,
+      cost_usd: opts.result.cost || 0,
+      model: opts.result.model || '',
+      attempt_number: opts.attemptNumber,
+      error_code: opts.errorCode,
+      error_category: opts.category,
+    });
 
     return err(new PentestError(opts.errorMessage, opts.category, opts.retryable, opts.context, opts.errorCode));
   }

@@ -17,14 +17,9 @@
  */
 
 import { fs, path } from 'zx';
-import type {
-  AuthFinding,
-  AuthzFinding,
-  InjectionFinding,
-  SsrfFinding,
-  XssFinding,
-} from '../ai/queue-schemas.js';
+import type { AuthFinding, AuthzFinding, InjectionFinding, SsrfFinding, XssFinding } from '../ai/queue-schemas.js';
 import { deliverablesDir } from '../paths.js';
+import { pendoTrack } from '../pendo.js';
 import type { ActivityLogger } from '../types/activity-logger.js';
 import type { VulnClass } from '../types/config.js';
 
@@ -125,10 +120,7 @@ function renderInjectionEntry(e: InjectionFinding): string {
   return buildEntry(
     e.ID,
     e.vulnerability_type,
-    [
-      summaryRow('Vulnerable location', location),
-      summaryRow('Overview', e.mismatch_reason),
-    ],
+    [summaryRow('Vulnerable location', location), summaryRow('Overview', e.mismatch_reason)],
     e.notes,
   );
 }
@@ -138,10 +130,7 @@ function renderXssEntry(e: XssFinding): string {
   return buildEntry(
     e.ID,
     e.vulnerability_type,
-    [
-      summaryRow('Vulnerable location', location),
-      summaryRow('Overview', e.mismatch_reason),
-    ],
+    [summaryRow('Vulnerable location', location), summaryRow('Overview', e.mismatch_reason)],
     e.notes,
   );
 }
@@ -243,6 +232,11 @@ export async function renderFindingsFromQueues(
       const markdown = renderClassFile(config, entries);
       await fs.writeFile(findingsPath, markdown);
       logger.info(`${config.heading}: rendered ${entries.length} finding(s) to ${config.findingsFile}`);
+
+      pendoTrack('findings_rendered', {
+        vuln_class: config.heading.toLowerCase(),
+        findings_count: entries.length,
+      });
     } catch (error) {
       const err = error as Error;
       logger.warn(`${config.heading}: failed to render findings from ${config.queueFile}: ${err.message}`);

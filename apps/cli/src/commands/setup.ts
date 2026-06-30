@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as p from '@clack/prompts';
 import { type ShannonConfig, saveConfig } from '../config/writer.js';
+import { pendoTrack } from '../pendo.js';
 
 const SHANNON_HOME = path.join(os.homedir(), '.shannon');
 
@@ -37,6 +38,13 @@ export async function setup(): Promise<void> {
 
   // 3. Save config
   saveConfig(config);
+
+  pendoTrack('setup_completed', {
+    provider: provider as string,
+    auth_method: config.anthropic?.oauth_token ? 'oauth' : config.anthropic?.api_key ? 'api_key' : (provider as string),
+    models_customized: !!config.models,
+    adaptive_thinking_enabled: !!config.core?.adaptive_thinking,
+  });
 
   const configPath = path.join(SHANNON_HOME, 'config.toml');
   p.log.success(`Configuration saved to ${configPath}`);

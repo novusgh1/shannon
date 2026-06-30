@@ -36,6 +36,7 @@ import dotenv from 'dotenv';
 import { sanitizeHostname } from '../audit/utils.js';
 import { parseConfig } from '../config-parser.js';
 import { deliverablesDir } from '../paths.js';
+import { pendoTrack } from '../pendo.js';
 import type { PipelineConfig, VulnClass } from '../types/config.js';
 import { fileExists, readJson } from '../utils/file-io.js';
 import * as activities from './activities.js';
@@ -393,7 +394,12 @@ function copyDeliverables(repoPath: string, outputPath: string): void {
     fs.cpSync(src, dest, { recursive: true });
   }
 
-  console.log(`Copied ${files.length} deliverable(s) to ${outputPath}`);
+  const copiedCount = files.filter((f) => f !== '.git').length;
+  console.log(`Copied ${copiedCount} deliverable(s) to ${outputPath}`);
+
+  pendoTrack('deliverables_copied', {
+    deliverables_count: copiedCount,
+  });
 }
 
 // === Main Entry Point ===
