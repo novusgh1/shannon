@@ -32,6 +32,7 @@ import type { ActivityLogger } from '../types/activity-logger.js';
 import type { Config, Rule } from '../types/config.js';
 import { ErrorCode } from '../types/errors.js';
 import { err, ok, type Result } from '../types/result.js';
+import { pendoTrack } from '../utils/pendo-track.js';
 import { isRetryableError, PentestError } from './error-handling.js';
 
 const TARGET_URL_TIMEOUT_MS = 10_000;
@@ -551,6 +552,13 @@ export async function runPreflightChecks(
   // 1. Repository check (free — filesystem only)
   const repoResult = await validateRepo(repoPath, logger, skipGitCheck);
   if (!repoResult.ok) {
+    pendoTrack('preflight_failed', {
+      failed_check: 'repository',
+      error_code: repoResult.error.code || '',
+      error_message: repoResult.error.message.substring(0, 100),
+      target_url: targetUrl,
+      is_retryable: repoResult.error.retryable,
+    });
     return repoResult;
   }
 
@@ -559,6 +567,13 @@ export async function runPreflightChecks(
   if (configPath) {
     const configResult = await validateConfig(configPath, logger);
     if (!configResult.ok) {
+      pendoTrack('preflight_failed', {
+        failed_check: 'config',
+        error_code: configResult.error.code || '',
+        error_message: configResult.error.message.substring(0, 100),
+        target_url: targetUrl,
+        is_retryable: configResult.error.retryable,
+      });
       return configResult;
     }
     parsedConfig = configResult.value;
@@ -569,6 +584,13 @@ export async function runPreflightChecks(
   if (parsedConfig) {
     const codePathResult = await validateCodePathsExist(parsedConfig, repoPath, logger);
     if (!codePathResult.ok) {
+      pendoTrack('preflight_failed', {
+        failed_check: 'code_path',
+        error_code: codePathResult.error.code || '',
+        error_message: codePathResult.error.message.substring(0, 100),
+        target_url: targetUrl,
+        is_retryable: codePathResult.error.retryable,
+      });
       return codePathResult;
     }
   }
@@ -576,14 +598,35 @@ export async function runPreflightChecks(
   // 4. Credential check (cheap — 1 SDK round-trip, skipped when providerConfig present)
   const credResult = await validateCredentials(logger, apiKey, providerConfig);
   if (!credResult.ok) {
+    pendoTrack('preflight_failed', {
+      failed_check: 'credentials',
+      error_code: credResult.error.code || '',
+      error_message: credResult.error.message.substring(0, 100),
+      target_url: targetUrl,
+      is_retryable: credResult.error.retryable,
+    });
     return credResult;
   }
 
   // 5. Target URL reachability check (cheap — 1 HTTP round-trip)
   const urlResult = await validateTargetUrl(targetUrl, logger);
   if (!urlResult.ok) {
+    pendoTrack('preflight_failed', {
+      failed_check: 'target_url',
+      error_code: urlResult.error.code || '',
+      error_message: urlResult.error.message.substring(0, 100),
+      target_url: targetUrl,
+      is_retryable: urlResult.error.retryable,
+    });
     return urlResult;
   }
+
+  pendoTrack('preflight_completed', {
+    target_url: targetUrl,
+    has_config: !!configPath,
+    skip_git_check: !!skipGitCheck,
+    has_provider_config: !!providerConfig,
+  });
 
   logger.info('All preflight checks passed');
   return ok(undefined);

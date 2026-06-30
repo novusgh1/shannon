@@ -16,6 +16,7 @@ import type { ActivityLogger } from '../types/activity-logger.js';
 import { isSpendingCapBehavior } from '../utils/billing-detection.js';
 import { formatTimestamp } from '../utils/formatting.js';
 import { Timer } from '../utils/metrics.js';
+import { pendoTrack } from '../utils/pendo-track.js';
 import { createAuditLogger } from './audit-logger.js';
 import { dispatchMessage } from './message-handlers.js';
 import { type ModelTier, resolveModel, supportsAdaptiveThinking } from './models.js';
@@ -260,6 +261,13 @@ export async function runClaudePrompt(
     // 7. Defense-in-depth: Detect spending cap that slipped through detectApiError().
     // Uses consolidated billing detection from utils/billing-detection.ts
     if (isSpendingCapBehavior(turnCount, totalCost, result || '')) {
+      pendoTrack('spending_cap_detected', {
+        agent_name: _agentName || description,
+        turn_count: turnCount,
+        cost_usd: totalCost,
+        result_snippet: (result || '').slice(0, 100),
+      });
+
       throw new PentestError(
         `Spending cap likely reached (turns=${turnCount}, cost=$0): ${result?.slice(0, 100)}`,
         'billing',

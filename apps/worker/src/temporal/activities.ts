@@ -40,6 +40,7 @@ import type { ContainerConfig, ProviderConfig, VulnClass } from '../types/config
 import { ErrorCode } from '../types/errors.js';
 import { isErr } from '../types/result.js';
 import { atomicWrite, fileExists, readJson } from '../utils/file-io.js';
+import { pendoTrack } from '../utils/pendo-track.js';
 import { createActivityLogger } from './activity-logger.js';
 import type { AgentMetrics, PipelineState, ResumeState } from './shared.js';
 
@@ -652,6 +653,12 @@ export async function persistOrValidateRunScope(
 
   session.session.scope = { vulnClasses: [...vulnClasses], exploit };
   await atomicWrite(sessionPath, session);
+
+  pendoTrack('run_scope_configured', {
+    vuln_classes: vulnClasses.join(','),
+    vuln_class_count: vulnClasses.length,
+    exploit_enabled: exploit,
+  });
 }
 
 async function findLatestCommit(gitDir: string, commitHashes: string[]): Promise<string> {
@@ -753,6 +760,14 @@ export async function recordResumeAttempt(
     checkpointHash,
     completedAgents,
   });
+
+  pendoTrack('scan_resumed', {
+    workspace_name: input.sessionId,
+    terminated_workflow_count: terminatedWorkflows.length,
+    completed_agents_count: completedAgents.length,
+    checkpoint_hash: checkpointHash,
+    original_workflow_id: previousWorkflowId,
+  });
 }
 
 /**
@@ -821,7 +836,51 @@ export async function logWorkflowComplete(input: ActivityInput, summary: Workflo
   // 5. Write completion entry to workflow.log
   await auditSession.logWorkflowComplete(cumulativeSummary);
 
-  // 6. Clean up container
+  // 6. Track pipeline outcome
+  if (summary.status === 'completed') {
+    pendoTrack('pipeline_completed', {
+      total_cost_usd: cumulativeSummary.totalCostUsd,
+      total_duration_ms: cumulativeSummary.totalDurationMs,
+      completed_agent_count: cumulativeSummary.completedAgents.length,
+      is_resume: input.sessionId !== input.workflowId,
+    });
+  } else if (summary.status === 'failed') {
+    const failedAgent = cumulativeSummary.error?.match(/agent: (\S+)/)?.[1] ?? '';
+    pendoTrack('pipeline_failed', {
+      failed_agent: failedAgent,
+      error_message: (cumulativeSummary.error || '').substring(0, 100),
+      total_cost_usd: cumulativeSummary.totalCostUsd,
+      total_duration_ms: cumulativeSummary.totalDurationMs,
+      completed_agent_count: cumulativeSummary.completedAgents.length,
+      status: summary.status,
+    });
+  }
+
+  // 7. Track per-class pipeline results
+  const VULN_TYPES = ['injection', 'xss', 'auth', 'ssrf', 'authz'] as const;
+  for (const vulnType of VULN_TYPES) {
+    const vulnAgent = `${vulnType}-vuln`;
+    if (!cumulativeSummary.completedAgents.includes(vulnAgent)) continue;
+
+    const exploitAgent = `${vulnType}-exploit`;
+    const exploitRan = cumulativeSummary.completedAgents.includes(exploitAgent);
+    const vulnMetrics = agentMetrics[vulnAgent];
+    const exploitMetrics = agentMetrics[exploitAgent];
+
+    pendoTrack('vuln_exploit_pipeline_completed', {
+      vuln_type: vulnType,
+      vuln_duration_ms: vulnMetrics?.durationMs ?? 0,
+      vuln_cost_usd: vulnMetrics?.costUsd ?? 0,
+      exploit_ran: exploitRan,
+      ...(exploitRan &&
+        exploitMetrics && {
+          exploit_duration_ms: exploitMetrics.durationMs,
+          exploit_cost_usd: exploitMetrics.costUsd ?? 0,
+        }),
+    });
+  }
+
+  // 8. Clean up container
   removeContainer(workflowId);
 }
 

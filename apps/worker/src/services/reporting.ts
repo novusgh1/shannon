@@ -8,6 +8,7 @@ import { fs, path } from 'zx';
 import { deliverablesDir } from '../paths.js';
 import type { ActivityLogger } from '../types/activity-logger.js';
 import { ErrorCode } from '../types/errors.js';
+import { pendoTrack } from '../utils/pendo-track.js';
 import { PentestError } from './error-handling.js';
 
 interface DeliverableFile {
@@ -74,6 +75,10 @@ export async function assembleFinalReport(
     await fs.ensureDir(dir);
     await fs.writeFile(finalReportPath, finalContent);
     logger.info(`Final report assembled at ${finalReportPath}`);
+
+    pendoTrack('report_assembled', {
+      section_count: sections.length,
+    });
   } catch (error) {
     const err = error as Error;
     throw new PentestError(`Failed to write final report: ${err.message}`, 'filesystem', false, {

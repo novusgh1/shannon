@@ -38,6 +38,7 @@ import { parseConfig } from '../config-parser.js';
 import { deliverablesDir } from '../paths.js';
 import type { PipelineConfig, VulnClass } from '../types/config.js';
 import { fileExists, readJson } from '../utils/file-io.js';
+import { pendoTrack } from '../utils/pendo-track.js';
 import * as activities from './activities.js';
 import type { PipelineInput, PipelineProgress, PipelineState } from './shared.js';
 
@@ -394,6 +395,11 @@ function copyDeliverables(repoPath: string, outputPath: string): void {
   }
 
   console.log(`Copied ${files.length} deliverable(s) to ${outputPath}`);
+
+  pendoTrack('deliverables_exported', {
+    file_count: files.length,
+    output_path: outputPath,
+  });
 }
 
 // === Main Entry Point ===

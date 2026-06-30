@@ -13,6 +13,7 @@ import { buildEnvFlags, loadEnv, validateCredentials } from '../env.js';
 import { getCredentialsPath, getWorkspacesDir, initHome } from '../home.js';
 import { isLocal } from '../mode.js';
 import { resolveConfig, resolveRepo } from '../paths.js';
+import { pendoTrack } from '../pendo-track.js';
 import { displaySplash } from '../splash.js';
 
 export interface StartArgs {
@@ -112,6 +113,22 @@ export async function start(args: StartArgs): Promise<void> {
     workspace,
     ...(args.pipelineTesting && { pipelineTesting: true }),
     ...(args.debug && { debug: true }),
+  });
+
+  let targetHostname: string;
+  try {
+    targetHostname = new URL(args.url).hostname;
+  } catch {
+    targetHostname = args.url;
+  }
+  pendoTrack('scan_initiated', {
+    target_url_hostname: targetHostname,
+    has_config: !!config,
+    has_named_workspace: !!args.workspace,
+    has_output_dir: !!outputDir,
+    pipeline_testing_mode: args.pipelineTesting,
+    debug_mode: args.debug,
+    cli_mode: isLocal() ? 'local' : 'npx',
   });
 
   // 14. Bail if `docker run -d` itself fails (mount error, image missing, etc.)
