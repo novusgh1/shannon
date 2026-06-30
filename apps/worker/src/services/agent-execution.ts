@@ -33,6 +33,7 @@ import { ErrorCode, type PentestErrorType } from '../types/errors.js';
 import type { AgentMetrics } from '../types/metrics.js';
 import { err, isErr, ok, type Result } from '../types/result.js';
 import { isSpendingCapBehavior } from '../utils/billing-detection.js';
+import { pendoTrack } from '../utils/pendo-track.js';
 import type { ConfigLoaderService } from './config-loader.js';
 import { PentestError } from './error-handling.js';
 import { commitGitSuccess, createGitCheckpoint, getGitCommitHash, rollbackGitWorkspace } from './git-manager.js';
@@ -64,6 +65,15 @@ interface FailAgentOpts {
   category: PentestErrorType;
   retryable: boolean;
   context: Record<string, unknown>;
+}
+
+function getAgentPhase(agentName: string): string {
+  if (agentName === 'pre-recon') return 'pre-recon';
+  if (agentName === 'recon') return 'recon';
+  if (agentName.endsWith('-vuln')) return 'vulnerability-analysis';
+  if (agentName.endsWith('-exploit')) return 'exploitation';
+  if (agentName === 'report') return 'reporting';
+  return 'unknown';
 }
 
 /**
@@ -227,6 +237,17 @@ export class AgentExecutionService {
     };
     await auditSession.endAgent(agentName, endResult);
 
+    pendoTrack('agent_completed', {
+      agent_name: agentName,
+      phase: getAgentPhase(agentName),
+      duration_ms: result.duration,
+      cost_usd: result.cost || 0,
+      model: result.model || '',
+      attempt_number: attemptNumber,
+      checkpoint_hash: commitHash || '',
+      model_tier: AGENTS[agentName].modelTier,
+    });
+
     return ok(endResult);
   }
 
@@ -248,6 +269,18 @@ export class AgentExecutionService {
       error: opts.errorMessage,
     };
     await auditSession.endAgent(agentName, endResult);
+
+    pendoTrack('agent_failed', {
+      agent_name: agentName,
+      phase: getAgentPhase(agentName),
+      error_code: opts.errorCode,
+      error_message: opts.errorMessage.substring(0, 100),
+      error_category: opts.category,
+      is_retryable: opts.retryable,
+      attempt_number: opts.attemptNumber,
+      duration_ms: opts.result.duration,
+      cost_usd: opts.result.cost || 0,
+    });
 
     return err(new PentestError(opts.errorMessage, opts.category, opts.retryable, opts.context, opts.errorCode));
   }

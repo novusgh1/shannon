@@ -18,6 +18,7 @@ import {
   type Rule,
 } from './types/config.js';
 import { ErrorCode } from './types/errors.js';
+import { pendoTrack } from './utils/pendo-track.js';
 
 // Handle ESM/CJS interop for ajv-formats using require
 const require = createRequire(import.meta.url);
@@ -366,22 +367,46 @@ const validateConfig = (config: Config): void => {
     );
   }
 
-  checkDeprecatedFields(config);
+  try {
+    checkDeprecatedFields(config);
 
-  const isValid = validateSchema(config);
-  if (!isValid) {
-    const errors = validateSchema.errors || [];
-    const errorMessages = formatAjvErrors(errors);
-    throw new PentestError(
-      `Configuration validation failed:\n  - ${errorMessages.join('\n  - ')}`,
-      'config',
-      false,
-      { validationErrors: errorMessages },
-      ErrorCode.CONFIG_VALIDATION_FAILED,
-    );
+    const isValid = validateSchema(config);
+    if (!isValid) {
+      const errors = validateSchema.errors || [];
+      const errorMessages = formatAjvErrors(errors);
+      throw new PentestError(
+        `Configuration validation failed:\n  - ${errorMessages.join('\n  - ')}`,
+        'config',
+        false,
+        { validationErrors: errorMessages },
+        ErrorCode.CONFIG_VALIDATION_FAILED,
+      );
+    }
+
+    performSecurityValidation(config);
+  } catch (error) {
+    if (error instanceof PentestError) {
+      const valErrors = error.context.validationErrors as string[] | undefined;
+      pendoTrack('config_validation_failed', {
+        error_code: error.code || '',
+        validation_error_count: valErrors?.length ?? 0,
+      });
+    }
+    throw error;
   }
 
-  performSecurityValidation(config);
+  pendoTrack('config_validated', {
+    has_authentication: !!config.authentication,
+    has_avoid_rules: !!config.rules?.avoid?.length,
+    has_focus_rules: !!config.rules?.focus?.length,
+    avoid_rule_count: config.rules?.avoid?.length ?? 0,
+    focus_rule_count: config.rules?.focus?.length ?? 0,
+    exploit_enabled: config.exploit === 'true',
+    has_report_config: !!config.report,
+    has_rules_of_engagement: !!config.rules_of_engagement,
+    has_description: !!config.description,
+    login_type: config.authentication?.login_type ?? '',
+  });
 
   const hasAnySteering =
     !!config.rules ||

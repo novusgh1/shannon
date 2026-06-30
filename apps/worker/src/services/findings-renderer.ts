@@ -27,6 +27,7 @@ import type {
 import { deliverablesDir } from '../paths.js';
 import type { ActivityLogger } from '../types/activity-logger.js';
 import type { VulnClass } from '../types/config.js';
+import { pendoTrack } from '../utils/pendo-track.js';
 
 const DISCLAIMER = [
   '> Exploitation phase was not run for this assessment. Each entry documents a',
@@ -243,6 +244,12 @@ export async function renderFindingsFromQueues(
       const markdown = renderClassFile(config, entries);
       await fs.writeFile(findingsPath, markdown);
       logger.info(`${config.heading}: rendered ${entries.length} finding(s) to ${config.findingsFile}`);
+
+      pendoTrack('findings_rendered', {
+        vuln_class: config.heading.toLowerCase(),
+        finding_count: entries.length,
+        findings_file: config.findingsFile,
+      });
     } catch (error) {
       const err = error as Error;
       logger.warn(`${config.heading}: failed to render findings from ${config.queueFile}: ${err.message}`);

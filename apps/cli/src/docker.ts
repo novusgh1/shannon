@@ -12,6 +12,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { getMode } from './mode.js';
+import { pendoTrack } from './pendo-track.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -85,6 +86,9 @@ export async function ensureInfra(): Promise<void> {
   for (let i = 0; i < 30; i++) {
     if (isTemporalReady()) {
       console.log('Temporal is ready!');
+      pendoTrack('infrastructure_started', {
+        cli_mode: getMode(),
+      });
       return;
     }
     await sleep(2000);
