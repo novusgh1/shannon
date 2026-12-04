@@ -25,13 +25,14 @@ import { generateSessionJsonPath, type SessionMetadata } from '../audit/utils.js
 import type { WorkflowSummary } from '../audit/workflow-logger.js';
 import type { CheckpointContext } from '../interfaces/checkpoint-provider.js';
 import { DEFAULT_DELIVERABLES_SUBDIR, deliverablesDir } from '../paths.js';
+import { pendoTrack } from '../pendo.js';
 import { getContainer, getOrCreateContainer, removeContainer } from '../services/container.js';
 import { classifyErrorForTemporal, PentestError } from '../services/error-handling.js';
 import { ExploitationCheckerService } from '../services/exploitation-checker.js';
+import { renderFindingsFromQueues } from '../services/findings-renderer.js';
 import { executeGitCommandWithRetry } from '../services/git-manager.js';
 import { runPreflightChecks } from '../services/preflight.js';
 import type { ExploitationDecision, VulnType } from '../services/queue-validation.js';
-import { renderFindingsFromQueues } from '../services/findings-renderer.js';
 import { assembleFinalReport, injectModelIntoReport } from '../services/reporting.js';
 import { AGENTS } from '../session-manager.js';
 import type { AgentName } from '../types/agents.js';
@@ -609,6 +610,12 @@ export async function loadResumeState(
     checkpoint: checkpointHash,
   });
 
+  pendoTrack('scan_resumed', {
+    completed_agents_count: completedAgents.length,
+    completed_agents: completedAgents.join(','),
+    has_checkpoint: !!checkpointHash,
+  });
+
   return {
     workspaceName,
     originalUrl: session.session.webUrl,
@@ -772,6 +779,12 @@ export async function logPhaseTransition(
   } else {
     await auditSession.logPhaseComplete(phase);
   }
+
+  if (phase === 'vulnerability-exploitation' && event === 'complete') {
+    pendoTrack('vuln_exploit_pipeline_completed', {
+      pipeline_testing_mode: !!input.pipelineTestingMode,
+    });
+  }
 }
 
 /**
@@ -821,7 +834,24 @@ export async function logWorkflowComplete(input: ActivityInput, summary: Workflo
   // 5. Write completion entry to workflow.log
   await auditSession.logWorkflowComplete(cumulativeSummary);
 
-  // 6. Clean up container
+  // 6. Track scan outcome
+  if (summary.status === 'completed') {
+    pendoTrack('scan_completed', {
+      total_duration_ms: cumulativeSummary.totalDurationMs,
+      total_cost_usd: cumulativeSummary.totalCostUsd,
+      agents_completed_count: cumulativeSummary.completedAgents.length,
+      pipeline_testing_mode: !!input.pipelineTestingMode,
+    });
+  } else if (summary.status === 'failed') {
+    pendoTrack('scan_failed', {
+      error_msg: (summary.error || '').slice(0, 200),
+      partial_duration_ms: cumulativeSummary.totalDurationMs,
+      partial_cost_usd: cumulativeSummary.totalCostUsd,
+      completed_agents_count: cumulativeSummary.completedAgents.length,
+    });
+  }
+
+  // 7. Clean up container
   removeContainer(workflowId);
 }
 

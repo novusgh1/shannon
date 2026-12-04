@@ -28,6 +28,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { glob } from 'zx';
 import { resolveModel } from '../ai/models.js';
 import { parseConfig } from '../config-parser.js';
+import { pendoTrack } from '../pendo.js';
 import type { ActivityLogger } from '../types/activity-logger.js';
 import type { Config, Rule } from '../types/config.js';
 import { ErrorCode } from '../types/errors.js';
@@ -42,7 +43,11 @@ function isLoopbackAddress(address: string): boolean {
 
 // === Repository Validation ===
 
-async function validateRepo(repoPath: string, logger: ActivityLogger, skipGitCheck?: boolean): Promise<Result<void, PentestError>> {
+async function validateRepo(
+  repoPath: string,
+  logger: ActivityLogger,
+  skipGitCheck?: boolean,
+): Promise<Result<void, PentestError>> {
   logger.info('Checking repository path...', { repoPath });
 
   // 1. Check repo directory exists
@@ -254,11 +259,17 @@ function classifySdkError(sdkError: SDKAssistantMessageError, authType: string):
 }
 
 /** Validate credentials via a minimal Claude Agent SDK query. */
-async function validateCredentials(logger: ActivityLogger, apiKey?: string, providerConfig?: import('../types/config.js').ProviderConfig): Promise<Result<void, PentestError>> {
+async function validateCredentials(
+  logger: ActivityLogger,
+  apiKey?: string,
+  providerConfig?: import('../types/config.js').ProviderConfig,
+): Promise<Result<void, PentestError>> {
   // 0. If providerConfig is present, credentials are managed by the caller.
   //    The executor will map providerConfig directly to sdkEnv — no process.env needed.
   if (providerConfig) {
-    logger.info(`Provider config present (type: ${providerConfig.providerType || 'anthropic_api'}) — skipping env-based credential validation`);
+    logger.info(
+      `Provider config present (type: ${providerConfig.providerType || 'anthropic_api'}) — skipping env-based credential validation`,
+    );
     return ok(undefined);
   }
 
@@ -551,6 +562,12 @@ export async function runPreflightChecks(
   // 1. Repository check (free — filesystem only)
   const repoResult = await validateRepo(repoPath, logger, skipGitCheck);
   if (!repoResult.ok) {
+    pendoTrack('preflight_validation_completed', {
+      passed: false,
+      failed_check: 'repository',
+      has_config: !!configPath,
+      skip_git_check: !!skipGitCheck,
+    });
     return repoResult;
   }
 
@@ -559,6 +576,12 @@ export async function runPreflightChecks(
   if (configPath) {
     const configResult = await validateConfig(configPath, logger);
     if (!configResult.ok) {
+      pendoTrack('preflight_validation_completed', {
+        passed: false,
+        failed_check: 'config',
+        has_config: true,
+        skip_git_check: !!skipGitCheck,
+      });
       return configResult;
     }
     parsedConfig = configResult.value;
@@ -569,6 +592,12 @@ export async function runPreflightChecks(
   if (parsedConfig) {
     const codePathResult = await validateCodePathsExist(parsedConfig, repoPath, logger);
     if (!codePathResult.ok) {
+      pendoTrack('preflight_validation_completed', {
+        passed: false,
+        failed_check: 'code_path_rules',
+        has_config: !!configPath,
+        skip_git_check: !!skipGitCheck,
+      });
       return codePathResult;
     }
   }
@@ -576,14 +605,32 @@ export async function runPreflightChecks(
   // 4. Credential check (cheap — 1 SDK round-trip, skipped when providerConfig present)
   const credResult = await validateCredentials(logger, apiKey, providerConfig);
   if (!credResult.ok) {
+    pendoTrack('preflight_validation_completed', {
+      passed: false,
+      failed_check: 'credentials',
+      has_config: !!configPath,
+      skip_git_check: !!skipGitCheck,
+    });
     return credResult;
   }
 
   // 5. Target URL reachability check (cheap — 1 HTTP round-trip)
   const urlResult = await validateTargetUrl(targetUrl, logger);
   if (!urlResult.ok) {
+    pendoTrack('preflight_validation_completed', {
+      passed: false,
+      failed_check: 'target_url',
+      has_config: !!configPath,
+      skip_git_check: !!skipGitCheck,
+    });
     return urlResult;
   }
+
+  pendoTrack('preflight_validation_completed', {
+    passed: true,
+    has_config: !!configPath,
+    skip_git_check: !!skipGitCheck,
+  });
 
   logger.info('All preflight checks passed');
   return ok(undefined);

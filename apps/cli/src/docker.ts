@@ -12,6 +12,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { getMode } from './mode.js';
+import { pendoTrack } from './pendo.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -74,9 +75,14 @@ export function isTemporalReady(): boolean {
  */
 export async function ensureInfra(): Promise<void> {
   if (isTemporalReady()) {
+    pendoTrack('infrastructure_started', {
+      already_running: true,
+      cli_mode: getMode(),
+    });
     return;
   }
 
+  const startTime = Date.now();
   const composeFile = getComposeFile();
   console.log('Starting Shannon infrastructure...');
   execFileSync('docker', ['compose', '-f', composeFile, 'up', '-d'], { stdio: 'inherit' });
@@ -85,6 +91,11 @@ export async function ensureInfra(): Promise<void> {
   for (let i = 0; i < 30; i++) {
     if (isTemporalReady()) {
       console.log('Temporal is ready!');
+      pendoTrack('infrastructure_started', {
+        already_running: false,
+        startup_duration_ms: Date.now() - startTime,
+        cli_mode: getMode(),
+      });
       return;
     }
     await sleep(2000);
@@ -112,11 +123,25 @@ export function buildImage(noCache: boolean): void {
 export function ensureImage(version: string): void {
   const image = getWorkerImage(version);
   const exists = runQuiet('docker', ['image', 'inspect', image]);
-  if (exists) return;
+  if (exists) {
+    pendoTrack('worker_image_provisioned', {
+      action: 'cached',
+      cli_mode: getMode(),
+      version,
+      was_cached: true,
+    });
+    return;
+  }
 
   if (getMode() === 'local') {
     console.log('Worker image not found, building...');
     buildImage(false);
+    pendoTrack('worker_image_provisioned', {
+      action: 'build',
+      cli_mode: 'local',
+      version,
+      was_cached: false,
+    });
   } else {
     console.log(`Pulling ${image}...`);
     try {
@@ -128,6 +153,12 @@ export function ensureImage(version: string): void {
       process.exit(1);
     }
     pruneOldImages(version);
+    pendoTrack('worker_image_provisioned', {
+      action: 'pull',
+      cli_mode: 'npx',
+      version,
+      was_cached: false,
+    });
   }
 }
 
